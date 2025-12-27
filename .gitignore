@@ -1,0 +1,17 @@
+# Binary
+bookmarks-watcher
+
+# Plist (contains user-specific paths)
+*.plist
+
+# Logs
+*.log
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# macOS
+.DS_Store
