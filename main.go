@@ -20,6 +20,23 @@ type processedKey struct {
 	modTime time.Time
 }
 
+// ponytail: fixed schedule beats exponential math -- 8 attempts spread over ~2h,
+// then give up loudly. Tune the steps here, not a growth factor.
+var retrySchedule = []time.Duration{
+	2 * time.Second,
+	10 * time.Second,
+	30 * time.Second,
+	2 * time.Minute,
+	10 * time.Minute,
+	30 * time.Minute,
+	time.Hour,
+}
+
+type retry struct {
+	attempts int
+	nextTry  time.Time
+}
+
 func main() {
 	sourceDir := os.Getenv("BOOKMARKS_SOURCE")
 	if sourceDir == "" {
@@ -48,6 +65,7 @@ func main() {
 	}
 
 	processed := make(map[processedKey]struct{})
+	retries := make(map[processedKey]retry)
 
 	// Setup graceful shutdown
 	sigChan := make(chan os.Signal, 1)
@@ -64,7 +82,7 @@ func main() {
 			fmt.Println("\nShutting down...")
 			return
 		case <-ticker.C:
-			processSourceDir(sourceDir, destDir, processed)
+			processSourceDir(sourceDir, destDir, processed, retries)
 		}
 	}
 }
@@ -79,7 +97,7 @@ func expandPath(path string) string {
 	return path
 }
 
-func processSourceDir(sourceDir, destDir string, processed map[processedKey]struct{}) {
+func processSourceDir(sourceDir, destDir string, processed map[processedKey]struct{}, retries map[processedKey]retry) {
 	// Create source directory if it doesn't exist
 	if _, err := os.Stat(sourceDir); os.IsNotExist(err) {
 		if err := os.MkdirAll(sourceDir, 0755); err != nil {
@@ -96,6 +114,9 @@ func processSourceDir(sourceDir, destDir string, processed map[processedKey]stru
 
 	for _, entry := range entries {
 		name := entry.Name()
+		if strings.HasPrefix(name, ".") {
+			continue // ponytail: .DS_Store & friends, never ours to move
+		}
 		srcPath := filepath.Join(sourceDir, name)
 
 		info, err := entry.Info()
@@ -107,26 +128,31 @@ func processSourceDir(sourceDir, destDir string, processed map[processedKey]stru
 		if _, ok := processed[key]; ok {
 			continue
 		}
+		if r, ok := retries[key]; ok && time.Now().Before(r.nextTry) {
+			continue
+		}
 
 		if entry.IsDir() {
 			// Move folder (page assets from MarkDownload)
 			if err := moveEntry(srcPath, filepath.Join(destDir, name)); err != nil {
-				fmt.Fprintf(os.Stderr, "Error moving folder %s: %v\n", name, err)
+				noteFailure(processed, retries, key, name, fmt.Errorf("moving folder: %w", err))
 			} else {
 				showNotification("Bookmark saved", name)
-				processed[key] = struct{}{}
+				markDone(processed, retries, key)
+				runJdex(filepath.Join(destDir, name))
 			}
 		} else {
 			// Process file
 			if !strings.HasSuffix(strings.ToLower(name), ".md") {
 				showNotification("Invalid file type", name)
+				markDone(processed, retries, key)
 				continue
 			}
 
 			// Validate frontmatter
 			hasFrontmatter, err := checkFrontmatter(srcPath)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "Error reading file %s: %v\n", name, err)
+				noteFailure(processed, retries, key, name, fmt.Errorf("reading file: %w", err))
 				continue
 			}
 
@@ -136,15 +162,38 @@ func processSourceDir(sourceDir, destDir string, processed map[processedKey]stru
 
 			// Move the file regardless of frontmatter status
 			if err := moveEntry(srcPath, filepath.Join(destDir, name)); err != nil {
-				fmt.Fprintf(os.Stderr, "Error moving file %s: %v\n", name, err)
+				noteFailure(processed, retries, key, name, fmt.Errorf("moving file: %w", err))
 			} else {
 				if hasFrontmatter {
 					showNotification("Bookmark saved", name)
 				}
-				processed[key] = struct{}{}
+				markDone(processed, retries, key)
+				runJdex(filepath.Join(destDir, name))
 			}
 		}
 	}
+}
+
+func markDone(processed map[processedKey]struct{}, retries map[processedKey]retry, key processedKey) {
+	processed[key] = struct{}{}
+	delete(retries, key)
+}
+
+// noteFailure logs the error and schedules the next attempt, or gives up once
+// the schedule is exhausted so a stuck file stops burning a tick every 500ms.
+func noteFailure(processed map[processedKey]struct{}, retries map[processedKey]retry, key processedKey, name string, err error) {
+	r := retries[key]
+	fmt.Fprintf(os.Stderr, "%s: attempt %d/%d failed: %v\n", name, r.attempts+1, len(retrySchedule)+1, err)
+
+	if r.attempts >= len(retrySchedule) {
+		showNotification("Giving up after repeated failures", name)
+		markDone(processed, retries, key)
+		return
+	}
+
+	r.nextTry = time.Now().Add(retrySchedule[r.attempts])
+	r.attempts++
+	retries[key] = r
 }
 
 func checkFrontmatter(path string) (bool, error) {
@@ -271,10 +320,18 @@ func copyDir(src, dst string) error {
 	return os.RemoveAll(src)
 }
 
-func showNotification(title, filename string) {
+// ponytail: var so tests can stub it -- otherwise `go test` fires real notifications.
+var showNotification = func(title, filename string) {
 	script := fmt.Sprintf(`display notification "%s" with title "%s"`, filename, title)
 	cmd := exec.Command("osascript", "-e", script)
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Notification error: %v\n", err)
+	}
+}
+
+func runJdex(path string) {
+	cmd := exec.Command("jdex", "suggest", "--auto", "--dir", path)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "jdex failed for %q: %v\n%s", path, err, out)
 	}
 }

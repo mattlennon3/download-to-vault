@@ -16,7 +16,9 @@ build:
 # Install binary to ~/.local/bin
 install: build
     mkdir -p {{install_dir}}
-    cp {{binary_name}} {{install_dir}}/
+    # ponytail: install(1) not cp -- cp rewrites the same inode, and overwriting a
+    # running Mach-O that way makes macOS SIGKILL it on the next exec.
+    install -m 755 {{binary_name}} {{install_dir}}/{{binary_name}}
     @echo "Installed {{binary_name}} to {{install_dir}}"
 
 # Generate and install the plist with correct paths
@@ -64,6 +66,8 @@ install-plist: install
             <string>${BOOKMARKS_SOURCE}</string>
             <key>BOOKMARKS_DEST</key>
             <string>${BOOKMARKS_DEST}</string>
+            <key>PATH</key>
+            <string>${HOME}/.cargo/bin:${HOME}/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
         </dict>
 
         <key>RunAtLoad</key>

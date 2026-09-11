@@ -10,6 +10,8 @@ Written with Claude Code.
 
 Requires [just](https://github.com/casey/just). (easy command if you have cargo: `cargo install just`)
 
+Also requires `jdex` on `PATH` — each moved bookmark is handed to `jdex suggest --auto` for Johnny Decimal placement.
+
 1. Set your destination path:
    ```bash
    export BOOKMARKS_DEST=~/path/to/vault/bookmarks
@@ -64,5 +66,6 @@ just build
 - Creates source folder if missing
 - Moves folders as-is (MarkDownload page assets)
 - Overwrites existing files at destination
+- Runs `jdex suggest --auto --dir <moved path>` after each successful move
 - Tracks processed files by name + modification time
 - Graceful shutdown on SIGINT/SIGTERM
